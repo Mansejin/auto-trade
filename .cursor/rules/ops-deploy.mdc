@@ -6,7 +6,7 @@ alwaysApply: true
 # Ops & Deploy
 
 - Prod: Oracle VPS `ubuntu@129.225.205.185`, repo `~/auto-trade`, compose: `bot` + `bot-bitget` + `desk` + `edge`.
-- SSH key: `C:\Users\Ohola\Desktop\keys\ssh-key-2026-07-27.key` (IdentitiesOnly=yes).
+- SSH key: `C:\Users\Ohola\.ssh\auto-trade-bot.key` (IdentitiesOnly=yes).
 - Deploy: `git pull origin main && docker compose up -d --build` then **`docker exec upbit-edge nginx -s reload`** (desk IP change → nginx 502 if skipped).
 - nginx uses `resolver 127.0.0.11` + `$upstream` variable so DNS re-resolves; still reload after desk recreate.
 - Public: `https://mansejin.com/autotrade` via Cloudflare Worker → `https://autotrade-origin.mansejin.com`.
