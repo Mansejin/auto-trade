@@ -7,7 +7,7 @@
 **Once per week** (any quiet day):
 
 ```powershell
-cd C:\Users\Ohola\Documents\GitHub\auto-trade
+cd C:\Users\Ohola\Projects\auto-trade
 python scripts/weekly_core_obs.py
 # optional remote bot snapshot:
 python scripts/weekly_core_obs.py --ssh
