@@ -7,6 +7,8 @@ import time
 from datetime import datetime
 from typing import Any
 
+import httpx
+
 from bot.broker import PaperBroker
 from bot.config import Settings, load_settings
 from bot.display import format_status_block, fmt_money, fmt_qty
@@ -714,6 +716,11 @@ def main() -> None:
                         notify.send(alert)
                 except Exception:
                     logger.exception("rebalance alert failed")
+        except httpx.TransportError as exc:
+            # DNS·연결·타임아웃 같은 일시적 네트워크 장애는 연속 오류(거래 전면 중단)에 세지 않는다.
+            # 잔고는 다음 틱에 거래소에서 다시 읽으므로 상태가 어긋나지 않는다.
+            logger.warning("네트워크 오류 — 다음 주기에 재시도 (연속 오류에 세지 않음): %r", exc)
+            _notify_error(notify, "네트워크 오류 — 다음 주기에 재시도합니다. (5분에 1회)")
         except Exception:
             logger.exception("틱 처리 중 오류 — 다음 주기에 재시도합니다.")
             risk = record_error(load_risk(settings.state_path, integrity_key=settings.risk_integrity_key), settings.max_consecutive_errors)
