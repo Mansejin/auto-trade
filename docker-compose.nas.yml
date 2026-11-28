@@ -12,6 +12,7 @@ services:
     image: p3f8c1a2-w1:latest
     container_name: p3f8c1a2-w1
     restart: unless-stopped
+    dns: [1.1.1.1, 8.8.8.8, 168.126.63.1]
     # Synology: no cpus/mem_limit; avoid read_only (shared-folder ACL quirks)
     user: "0:0"
     env_file:
@@ -84,6 +85,7 @@ services:
     # Off since 2026-10-10 (strategy KILLed, T-033). Start only with --profile bitget.
     profiles: ["bitget"]
     restart: unless-stopped
+    dns: [1.1.1.1, 8.8.8.8, 168.126.63.1]
     user: "0:0"
     env_file:
       - .env
@@ -154,6 +156,7 @@ services:
     image: p3f8c1a2-w3:latest
     container_name: p3f8c1a2-w3
     restart: unless-stopped
+    dns: [1.1.1.1, 8.8.8.8, 168.126.63.1]
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
@@ -214,6 +217,7 @@ services:
     image: cloudflare/cloudflared:latest
     container_name: p3f8c1a2-w4
     restart: unless-stopped
+    dns: [1.1.1.1, 8.8.8.8, 168.126.63.1]
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
@@ -232,6 +236,7 @@ services:
     container_name: p3f8c1a2-w5
     profiles: ["scalp"]
     restart: unless-stopped
+    dns: [1.1.1.1, 8.8.8.8, 168.126.63.1]
     # Keep image default user (ftuser). root (0:0) breaks the freqtrade venv.
     environment:
       TZ: Asia/Seoul
@@ -264,6 +269,7 @@ services:
     image: p3f8c1a2-w1:latest
     container_name: p3f8c1a2-w6
     restart: unless-stopped
+    dns: [1.1.1.1, 8.8.8.8, 168.126.63.1]
     user: "0:0"
     command: ["python", "-m", "alerts.listing_alert"]
     environment:
