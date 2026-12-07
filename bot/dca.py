@@ -37,15 +37,9 @@ FNG_URL = "https://api.alternative.me/fng/?limit=1"
 LIVE_CONFIRM_WORD = "REAL_MONEY_OK"
 BITGET_API = "https://api.bitget.com"
 
-# (upper bound inclusive, multiplier, label)
-FNG_TIERS: list[tuple[int, float, str]] = [
-    (24, 2.0, "극단적 공포"),
-    (44, 1.5, "공포"),
-    (55, 1.0, "중립"),
-    (74, 0.5, "탐욕"),
-    (100, 0.0, "극단적 탐욕"),
-]
-FNG_FAIL_MULT = 1.0
+# Share of the weekly cap = (100 - index) %, 1 % steps. Labels are display only.
+FNG_LABELS: list[tuple[int, str]] = [(24, "극단적 공포"), (44, "공포"), (55, "중립"), (74, "탐욕"), (100, "극단적 탐욕")]
+FNG_FAIL_MULT = 0.5
 WEEKDAY_KO = ["월", "화", "수", "목", "금", "토", "일"]
 
 # venue -> quote currency, min order (quote), cash buffer for fee/slippage
@@ -56,10 +50,10 @@ VENUES: dict[str, dict[str, Any]] = {
 
 
 def tier_for(value: int) -> tuple[float, str]:
-    for upper, mult, label in FNG_TIERS:
-        if value <= upper:
-            return mult, label
-    return FNG_TIERS[-1][1], FNG_TIERS[-1][2]
+    """Return (share of weekly cap 0..1, label)."""
+    value = max(0, min(100, value))
+    label = next(lab for upper, lab in FNG_LABELS if value <= upper)
+    return (100 - value) / 100, label
 
 
 def parse_coins(raw: str) -> list[tuple[str, float]]:
@@ -78,7 +72,7 @@ class Settings:
 
     @property
     def base_krw(self) -> float:
-        return self.max_krw / FNG_TIERS[0][1]
+        return self.max_krw
 
     coins: list[tuple[str, float]]
     venues: list[str]
@@ -316,14 +310,14 @@ def run_slot(s: Settings, slot: datetime, notifier: TelegramNotifier) -> None:
         return
 
     fng = fetch_fng()
-    mult, label = (FNG_FAIL_MULT, "지수 조회 실패 → 기본 금액") if fng is None else tier_for(fng)
+    mult, label = (FNG_FAIL_MULT, "지수 조회 실패 → 상한의 50%") if fng is None else tier_for(fng)
     mode = "실주문" if s.live else "모의"
     slot_rec: dict[str, Any] = {"at": datetime.now(KST).isoformat(timespec="seconds"), "fng": fng, "mult": mult, "orders": []}
     # Mark the slot first so a crash can never buy twice in one week.
     state["slots"][key] = {**slot_rec, "result": "pending"}
     save_state(s.state_path, state)
 
-    lines = [f"[적립식 {mode}] {key}", f"공포탐욕 {fng if fng is not None else '-'} ({label}) → ×{mult:g}"]
+    lines = [f"[적립식 {mode}] {key}", f"공포탐욕 {fng if fng is not None else '-'} ({label}) → 상한의 {mult * 100:.0f}%"]
     for venue in s.venues:
         if s.live and not venue_ready(venue):
             continue
@@ -373,17 +367,13 @@ def status_text(s: Settings) -> str:
     slot = last_slot(s, now)
     due = slot_key(slot) not in state["slots"] and now - slot < timedelta(hours=s.grace_hours)
     nxt = slot if due else slot + timedelta(days=7)
-    los = [0] + [t[0] + 1 for t in FNG_TIERS[:-1]]
-    tiers = "\n".join(
-        f"  {lo}–{hi} {lab}: 상한의 {m / FNG_TIERS[0][1] * 100:g}% ({_fmt(s.base_krw * m, 'KRW')})" for (hi, m, lab), lo in zip(FNG_TIERS, los)
-    )
     lines = [
         f"모드: {'실주문' if s.live else '모의'}",
         f"일정: {schedule_text(s)}",
         f"코인 비율: {coins_text(s)}",
         f"주간 상한: 거래소마다 {_fmt(s.max_krw, 'KRW')} (비트겟은 USDT 환산, 잔고가 모자라면 있는 만큼)",
-        f"구간별 금액:\n{tiers}",
-        f"지금 지수: {fng if fng is not None else '-'} ({label}) → ×{mult:g}",
+        "매수 비율: 상한의 (100 − 지수)% (지수 0 → 100%, 50 → 50%, 100 → 0%)",
+        f"지금 지수: {fng if fng is not None else '-'} ({label}) → 상한의 {mult * 100:.0f}% ({_fmt(s.max_krw * mult, 'KRW')})",
     ]
     for venue in s.venues:
         v = VENUES[venue]
