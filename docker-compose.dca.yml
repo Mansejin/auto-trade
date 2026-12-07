@@ -1,0 +1,26 @@
+# Weekly Fear & Greed DCA bot alone, for a fixed-IP VPS (docs/ops/dca-vps-migration.md).
+# Usage (on the server, in the repo checkout):
+#   mkdir -p data && sudo chown -R 10001:10001 data
+#   docker compose -f docker-compose.dca.yml up -d --build
+# Needs .env next to this file (template: deploy/vps/dca.env.example).
+
+name: dca
+
+services:
+  dca:
+    build: .
+    image: dca:latest
+    container_name: dca
+    restart: unless-stopped
+    command: ["python", "-m", "bot.dca"]
+    env_file:
+      - .env
+    environment:
+      TZ: Asia/Seoul
+    volumes:
+      - ./data:/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
