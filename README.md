@@ -3,6 +3,8 @@
 > **모토**: 단순한 매매 원칙을 가지고 기계적으로 매매하는 행위는, 결국 우상향하는 수익을 벌어들인다.  
 > → [`docs/motto.md`](docs/motto.md) · **지금: 엣지 만들기 우선** · 가설 유니버스 = BTC/알트/전시간 (QQQ·RTH는 카드가 잠글 때만)
 
+> **NAS 운영 (2026-12-08~)**: 매매 봇(w1)은 중지. 공포탐욕 지수 주간 적립식 봇(w7)으로 교체 → [`docs/ops/dca-fear-greed.md`](docs/ops/dca-fear-greed.md)
+
 업비트 공식 [upbit-strategy-toolkit](https://github.com/upbit-official/upbit-strategy-toolkit) 기반  
 **전략 JSON 작성 + 백테스트 리포트** 전용 저장소입니다.
 

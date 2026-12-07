@@ -11,7 +11,10 @@ services:
     build: .
     image: p3f8c1a2-w1:latest
     container_name: p3f8c1a2-w1
+    # Off since 2026-12-08 (replaced by w7 weekly Fear & Greed DCA). Start only with --profile legacy.
+    profiles: ["legacy"]
     restart: unless-stopped
+    dns: [1.1.1.1, 8.8.8.8, 168.126.63.1]
     # Synology: no cpus/mem_limit; avoid read_only (shared-folder ACL quirks)
     user: "0:0"
     env_file:
@@ -84,6 +87,7 @@ services:
     # Off since 2026-10-10 (strategy KILLed, T-033). Start only with --profile bitget.
     profiles: ["bitget"]
     restart: unless-stopped
+    dns: [1.1.1.1, 8.8.8.8, 168.126.63.1]
     user: "0:0"
     env_file:
       - .env
@@ -154,6 +158,7 @@ services:
     image: p3f8c1a2-w3:latest
     container_name: p3f8c1a2-w3
     restart: unless-stopped
+    dns: [1.1.1.1, 8.8.8.8, 168.126.63.1]
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
@@ -211,9 +216,10 @@ services:
         max-file: "3"
 
   w4:
-    image: cloudflare/cloudflared:latest
+    image: cloudflare/cloudflared:2026.10.3
     container_name: p3f8c1a2-w4
     restart: unless-stopped
+    dns: [1.1.1.1, 8.8.8.8, 168.126.63.1]
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
@@ -232,6 +238,7 @@ services:
     container_name: p3f8c1a2-w5
     profiles: ["scalp"]
     restart: unless-stopped
+    dns: [1.1.1.1, 8.8.8.8, 168.126.63.1]
     # Keep image default user (ftuser). root (0:0) breaks the freqtrade venv.
     environment:
       TZ: Asia/Seoul
@@ -264,6 +271,7 @@ services:
     image: p3f8c1a2-w1:latest
     container_name: p3f8c1a2-w6
     restart: unless-stopped
+    dns: [1.1.1.1, 8.8.8.8, 168.126.63.1]
     user: "0:0"
     command: ["python", "-m", "alerts.listing_alert"]
     environment:
@@ -282,6 +290,41 @@ services:
       - ./docs/sales/upbit-listing-alert:/app/docs/sales/upbit-listing-alert:ro
       - ./data:/app/data
       - ./logs:/app/logs
+    networks:
+      - net
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  w7:
+    # Weekly Fear & Greed DCA on Upbit (docs/ops/dca-fear-greed.md).
+    image: p3f8c1a2-w1:latest
+    container_name: p3f8c1a2-w7
+    restart: unless-stopped
+    dns: [1.1.1.1, 8.8.8.8, 168.126.63.1]
+    user: "0:0"
+    command: ["python", "-m", "bot.dca"]
+    environment:
+      TZ: Asia/Seoul
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      UPBIT_ACCESS_KEY: ${UPBIT_ACCESS_KEY:-}
+      UPBIT_SECRET_KEY: ${UPBIT_SECRET_KEY:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      DCA_PAPER: ${DCA_PAPER:-true}
+      DCA_LIVE_CONFIRM: ${DCA_LIVE_CONFIRM:-}
+      DCA_TOTAL_BUDGET_KRW: ${DCA_TOTAL_BUDGET_KRW:-0}
+      DCA_BASE_DIVISOR: ${DCA_BASE_DIVISOR:-24}
+      DCA_MARKET: ${DCA_MARKET:-KRW-BTC}
+      DCA_WEEKDAY: ${DCA_WEEKDAY:-6}
+      DCA_HOUR: ${DCA_HOUR:-14}
+      DCA_MINUTE: ${DCA_MINUTE:-0}
+      DCA_GRACE_HOURS: ${DCA_GRACE_HOURS:-12}
+    volumes:
+      - ./bot:/app/bot:ro
+      - ./data:/app/data
     networks:
       - net
     logging:
