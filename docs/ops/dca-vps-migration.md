@@ -5,21 +5,17 @@
 
 ## 서버
 
-### 기존 Oracle VPS (`auto-trade-bot`, 129.225.205.185)
+### 결정: AWS Lightsail 서울 (아직 만들지 않음)
 
-- `~/.ssh/config`의 `auto-trade-bot` 호스트, 키는 `~/.ssh/auto-trade-bot.key`, 사용자는 `ubuntu`
-- 2026-12-08 확인 결과 ping과 22번 포트 모두 응답 없음. NAS로 옮긴 뒤(2026-10) 꺼졌거나 회수된 것으로 보인다.
-- OCI 콘솔에서 확인할 것
-  1. 인스턴스가 Stopped면 Start한다. Always Free 인스턴스는 7일 동안 사용률이 낮으면 회수될 수 있다(무료 계정만 해당).
-  2. 공인 IP가 **Reserved**인지 본다. Ephemeral이면 인스턴스를 멈출 때 IP가 바뀐다. Networking → IP Management에서 Reserved로 바꿀 수 있다.
-  3. 인스턴스가 없어졌으면 새로 만든다. 서울·춘천 리전, Ampere A1 또는 E2.1.Micro(Always Free), Reserved 공인 IP를 붙인다.
-- 회수를 막으려면 계정을 Pay As You Go로 올린다. Always Free 범위 안에서는 요금이 나오지 않는다.
+- 기존 Oracle VPS(`auto-trade-bot`, 129.225.205.185)는 2026-12-08 응답 없음, OCI 계정도 분실. 쓰지 않는다.
+- 이전할 때 만든다: 서울 리전 Ubuntu, IPv4 포함 최저 요금제(약 $5), Networking → Static IP를 만들어 인스턴스에 붙인다.
+- 만든 뒤 `~/.ssh/config`의 `auto-trade-bot` 호스트를 새 고정 IP·키로 바꾼다. 사용자는 `ubuntu`.
 
-### 다른 선택지 (고정 IPv4 포함, 2026-12 기준 대략)
+### 비교한 선택지 (고정 IPv4 포함, 2026-12 기준 대략)
 
 | 서비스 | 월 요금 | 메모 |
 |--------|---------|------|
-| Oracle Cloud Always Free | 0원 | Reserved IP 무료. 위 회수 조건 주의 |
+| Oracle Cloud Always Free | 0원 | 무료 계정은 사용률이 낮으면 회수됨, 재가입 제한 |
 | AWS Lightsail 서울 | 약 $5 | 고정 IP 무료(인스턴스에 붙어 있을 때) |
 | Vultr 서울 | 약 $5~6 | 1 vCPU 1GB. 최저가 요금제는 IPv6 전용이라 맞지 않음 |
 | GCP e2-micro | 약 $3~4 | 무료 VM은 미국 리전뿐이고 고정 IPv4는 따로 과금 |
