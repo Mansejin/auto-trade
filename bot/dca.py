@@ -350,13 +350,199 @@ def run_slot(s: Settings, slot: datetime, notifier: TelegramNotifier) -> None:
     slot_rec["result"] = "done"
     state["slots"][key] = slot_rec
     save_state(s.state_path, state)
-    for k, t in state["totals"].items():
-        venue, coin = k.split(":")
-        q = VENUES[venue]["quote"]
-        avg = t["spent"] / t["qty"] if t["qty"] else 0
-        lines.append(f"누적 {VENUES[venue]['name']} {coin}: {t['qty']:.8g} · {_fmt(t['spent'], q)} · 평균 {_fmt(avg, q)}")
-    notifier.send("\n".join(lines))
     logger.info(" | ".join(lines))
+    try:
+        report = report_text(s)
+    except Exception as e:  # noqa: BLE001
+        logger.exception("현황 조회 실패")
+        report = f"현황 조회 실패 — {str(e)[:120]}"
+    notifier.send("\n".join(lines) + "\n\n" + report)
+
+
+# --- report ----------------------------------------------------------------
+
+def venue_balances(s: Settings, state: dict[str, Any], venue: str) -> dict[str, float]:
+    """Quote cash + held coins (live: real exchange balances incl. locked)."""
+    quote = VENUES[venue]["quote"]
+    coins = [c for c, _ in s.coins]
+    if not s.live:
+        out = {quote: balance(s, state, venue, quote)}
+        for c in coins:
+            out[c] = float(state["totals"].get(f"{venue}:{c}", {}).get("qty", 0.0))
+        return out
+    out = {}
+    if venue == "upbit":
+        cl = _upbit()
+        try:
+            rows = cl.accounts()
+        finally:
+            cl.close()
+        for r in rows:
+            cur = str(r.get("currency", "")).upper()
+            if cur in coins or cur == quote:
+                out[cur] = float(r.get("balance") or 0) + (float(r.get("locked") or 0) if cur != quote else 0)
+    else:
+        cl = _bitget()
+        try:
+            rows = cl.account_assets().get("assets") or []
+        finally:
+            cl.close()
+        for r in rows:
+            cur = str(r.get("coin", "")).upper()
+            if cur in coins:
+                out[cur] = float(r.get("equity") or r.get("available") or 0)
+            elif cur == quote:
+                out[cur] = float(r.get("available") or 0)
+    return {k: out.get(k, 0.0) for k in [quote, *coins]}
+
+
+def usdt_krw() -> float:
+    with httpx.Client(timeout=15.0) as c:
+        r = c.get("https://api.upbit.com/v1/ticker", params={"markets": "KRW-USDT"})
+        r.raise_for_status()
+        return float(r.json()[0]["trade_price"])
+
+
+def next_run(s: Settings, state: dict[str, Any], now: datetime) -> datetime:
+    slot = last_slot(s, now)
+    due = slot_key(slot) not in state["slots"] and now - slot < timedelta(hours=s.grace_hours)
+    return slot if due else slot + timedelta(days=7)
+
+
+def _pct(a: float, b: float) -> str:
+    return f"{(a / b - 1) * 100:+.1f}%" if b else "-"
+
+
+def report_text(s: Settings) -> str:
+    """Full picture: index, next buy, cash, holdings, value, P&L, recent buys."""
+    state = load_state(s.state_path)
+    now = datetime.now(KST)
+    fng = fetch_fng()
+    mult, label = (FNG_FAIL_MULT, "지수 조회 실패") if fng is None else tier_for(fng)
+    nxt = next_run(s, state, now)
+    fx = usdt_krw()
+    lines = [
+        f"📊 적립식 현황 ({now.strftime('%m-%d %H:%M')}, {'실주문' if s.live else '모의'})",
+        f"공포탐욕 {fng if fng is not None else '-'} ({label}) → 지금이라면 상한의 {mult * 100:.0f}%"
+        f" ({_fmt(s.max_krw * mult, 'KRW')})",
+        f"다음 매수: {nxt.strftime('%m-%d')}({WEEKDAY_KO[nxt.weekday()]}) {nxt.strftime('%H:%M')}",
+    ]
+    tot_value = tot_spent = tot_bot_value = tot_cash = 0.0
+    for venue in s.venues:
+        v = VENUES[venue]
+        q = v["quote"]
+        to_krw = 1.0 if q == "KRW" else fx
+        lines.append("")
+        if s.live and not venue_ready(venue):
+            lines.append(f"[{v['name']}] API 키 없음")
+            continue
+        try:
+            bals = venue_balances(s, state, venue)
+        except Exception as e:  # noqa: BLE001
+            lines.append(f"[{v['name']}] 잔고 조회 실패 — {str(e)[:100]}")
+            continue
+        cash = bals[q]
+        tot_cash += cash * to_krw
+        plan, _ = plan_venue(s, json.loads(json.dumps(state)), cash, venue, mult, base_amount(s, venue))
+        plan_txt = ", ".join(f"{c} {_fmt(a, q)}" for c, a in plan) or "없음"
+        lines.append(f"[{v['name']}] 현금 {_fmt(cash, q)} · 이번 주 예정 {plan_txt}")
+        for coin, _w in s.coins:
+            qty = bals.get(coin, 0.0)
+            t = state["totals"].get(f"{venue}:{coin}", {"spent": 0.0, "qty": 0.0})
+            if qty <= 0 and t["qty"] <= 0:
+                continue
+            p = price(venue, coin)
+            value = qty * p
+            bot_value = t["qty"] * p
+            tot_value += value * to_krw
+            tot_spent += t["spent"] * to_krw
+            tot_bot_value += bot_value * to_krw
+            avg = t["spent"] / t["qty"] if t["qty"] else 0
+            line = f" {coin} {qty:.8g} · 평가 {_fmt(value, q)}"
+            if t["qty"]:
+                line += f" · 매수 {_fmt(t['spent'], q)} · 평균 {_fmt(avg, q)} · {_pct(bot_value, t['spent'])}"
+            lines.append(line)
+    lines.append("")
+    lines.append(
+        f"합계(원화 환산, 1 USDT = {fx:,.0f}원): 코인 평가 {_fmt(tot_value, 'KRW')} · 현금 {_fmt(tot_cash, 'KRW')}"
+    )
+    if tot_spent:
+        lines.append(
+            f"봇 누적 매수 {_fmt(tot_spent, 'KRW')} → 평가 {_fmt(tot_bot_value, 'KRW')}"
+            f" ({_fmt(tot_bot_value - tot_spent, 'KRW')}, {_pct(tot_bot_value, tot_spent)})"
+        )
+    recent = sorted(state["slots"].items())[-4:]
+    if recent:
+        lines.append("")
+        lines.append("최근 회차")
+        for k, rec in reversed(recent):
+            orders = rec.get("orders") or []
+            if orders:
+                body = ", ".join(
+                    f"{VENUES[o['venue']]['name']} {o['coin']} {_fmt(o['spent'], VENUES[o['venue']]['quote'])}"
+                    for o in orders
+                )
+            else:
+                body = "매수 없음"
+            lines.append(f" {k[5:]} 지수 {rec.get('fng', '-')}: {body}")
+    return "\n".join(lines)
+
+
+# --- telegram commands -----------------------------------------------------
+
+HELP_TEXT = "/status 적립 현황 (잔고·보유·수익률·최근 매수)\n/settings 적립 규칙·설정"
+STATUS_CMDS = {"/status", "/현황", "/적립", "/dca"}
+SETTINGS_CMDS = {"/settings", "/설정"}
+
+
+def command_loop(s: Settings, notifier: TelegramNotifier) -> None:
+    """Long-poll Telegram for /status and /settings from the configured chat only."""
+    if not notifier.enabled:
+        return
+    api = f"https://api.telegram.org/bot{notifier.token}"
+    offset: int | None = None
+    with httpx.Client(timeout=70.0) as c:
+        try:
+            c.post(
+                f"{api}/setMyCommands",
+                json={"commands": [
+                    {"command": "status", "description": "적립 현황"},
+                    {"command": "settings", "description": "적립 규칙·설정"},
+                ]},
+            )
+            # Skip messages sent while the bot was down.
+            r = c.get(f"{api}/getUpdates", params={"offset": -1, "timeout": 0})
+            res = r.json().get("result") or []
+            if res:
+                offset = res[-1]["update_id"] + 1
+        except Exception:  # noqa: BLE001
+            logger.warning("텔레그램 명령 초기화 실패")
+        while True:
+            try:
+                params: dict[str, Any] = {"timeout": 50, "allowed_updates": json.dumps(["message"])}
+                if offset is not None:
+                    params["offset"] = offset
+                r = c.get(f"{api}/getUpdates", params=params)
+                r.raise_for_status()
+                for u in r.json().get("result") or []:
+                    offset = u["update_id"] + 1
+                    msg = u.get("message") or {}
+                    if str((msg.get("chat") or {}).get("id")) != notifier.chat_id:
+                        continue
+                    text = (msg.get("text") or "").strip()
+                    if not text.startswith("/"):
+                        continue
+                    cmd = text.split()[0].split("@")[0].lower()
+                    if cmd in STATUS_CMDS:
+                        reply = report_text(s)
+                    elif cmd in SETTINGS_CMDS:
+                        reply = status_text(s)
+                    else:
+                        reply = HELP_TEXT
+                    notifier.send(reply)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("텔레그램 명령 처리 실패: %s", str(e).replace(notifier.token, "***")[:200])
+                time.sleep(15)
 
 
 def status_text(s: Settings) -> str:
@@ -396,10 +582,10 @@ def status_text(s: Settings) -> str:
 
 
 def loop(s: Settings, notifier: TelegramNotifier) -> None:
-    try:
-        notifier.send("[적립식] 봇 시작\n" + status_text(s))
-    except Exception:  # noqa: BLE001
-        logger.exception("시작 상태 조회 실패")
+    import threading  # noqa: PLC0415
+
+    threading.Thread(target=command_loop, args=(s, notifier), daemon=True).start()
+    notifier.send("[적립식] 봇 시작\n" + HELP_TEXT)
     while True:
         try:
             now = datetime.now(KST)
@@ -422,12 +608,16 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--now", action="store_true")
+    ap.add_argument("--report", action="store_true")
     args = ap.parse_args()
 
     s = Settings.from_env()
     notifier = TelegramNotifier(os.getenv("TELEGRAM_BOT_TOKEN", ""), os.getenv("TELEGRAM_CHAT_ID", ""))
     if args.status:
         print(status_text(s))
+        return
+    if args.report:
+        print(report_text(s))
         return
     if args.now:
         run_slot(s, datetime.now(KST).replace(second=0, microsecond=0), notifier)

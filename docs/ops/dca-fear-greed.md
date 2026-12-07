@@ -20,7 +20,17 @@
 - 지수 조회가 3번 실패하면 상한의 50%로 산다.
 - 주문 전에 회차를 기록하므로 오류·재시작으로 같은 주에 두 번 사지 않는다.
 - 실주문은 `DCA_PAPER=false`와 `DCA_LIVE_CONFIRM=REAL_MONEY_OK`가 둘 다 있어야 나간다.
-- 매수·건너뜀·오류는 기존 텔레그램 채팅으로 알린다.
+- 매수·건너뜀·오류는 기존 텔레그램 채팅으로 알린다. 매수 알림 뒤에 현황 보고서가 붙는다.
+
+## 텔레그램
+
+- `/status` (또는 `/현황`, `/적립`): 현황 보고서
+  - 지금 지수와 이번 주 예정 금액, 다음 매수 시각
+  - 거래소별 현금, 보유 코인 수량·평가액, 봇 누적 매수액·평균 단가·수익률
+  - 원화 환산 합계, 최근 4회차 매수 내역
+- `/settings` (또는 `/설정`): 규칙·설정
+- 설정된 채팅(`TELEGRAM_CHAT_ID`)에서 온 명령만 받는다. 기존 w1의 명령(`/자산` 등)은 w1 중지로 응답하지 않는다.
+- 같은 토큰으로 명령을 받는 봇은 하나만 있어야 한다. w1을 다시 켜면 w7과 명령 수신이 충돌한다.
 
 ## 설정 (NAS `/volume1/docker/p3f8c1a2/.env`)
 
@@ -43,7 +53,8 @@ ssh nas
 cd /volume1/docker/p3f8c1a2
 D="sudo -n /usr/local/bin/docker"
 
-# 상태 (설정·잔고·지금 지수·지금이라면 살 금액·다음 실행)
+# 현황 보고서 / 규칙·설정
+$D exec p3f8c1a2-w7 python -m bot.dca --report
 $D exec p3f8c1a2-w7 python -m bot.dca --status
 
 # 로그
@@ -57,6 +68,8 @@ $D stop p3f8c1a2-w7
 ```
 
 코드 반영: `bot/dca.py`를 NAS `bot/`에 복사하고 w7을 재시작한다 (`bot/`은 읽기 전용 마운트라 이미지 재빌드는 필요 없다). GitHub Actions 배포는 동작하지 않는다.
+
+개인 고정 IP 서버로 옮기는 절차: [dca-vps-migration.md](dca-vps-migration.md)
 
 ## 키 만료
 
