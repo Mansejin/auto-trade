@@ -49,6 +49,15 @@ docker compose -f docker-compose.dca.yml run --rm dca python -m bot.dca --report
 - **비트겟**: API 관리에서 키의 IP 제한과 만료일을 확인한다. IP를 묶어 두었으면 새 서버 IP를 추가한다. IP 제한 없는 키에는 만료가 붙을 수 있으니 새 서버 IP로 묶는다.
 - 텔레그램: 그대로 쓴다.
 
+### 업비트 키 1년마다 교체
+
+업비트 키는 발급일로부터 1년 뒤 만료된다. 고정 IP는 그대로이므로 키만 바꾼다.
+
+1. 업비트 → Open API 관리에서 같은 서버 IP로 새 키 발급(자산조회·주문하기)
+2. 서버 `.env`의 `UPBIT_ACCESS_KEY`, `UPBIT_SECRET_KEY` 두 줄 교체
+3. `docker compose -f docker-compose.dca.yml up -d` 후 `docker exec dca python -m bot.dca --status`로 업비트 잔고가 읽히는지 확인
+4. 옛 키 삭제
+
 ## 이전 순서
 
 두 곳에서 동시에 돌면 같은 주에 두 번 살 수 있다. 반드시 아래 순서를 지킨다.
