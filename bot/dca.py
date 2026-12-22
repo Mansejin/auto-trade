@@ -27,6 +27,7 @@ from typing import Any
 
 import httpx
 
+from bot import dca_bridge
 from bot.bitget_client import BitgetPrivate
 from bot.telegram_notify import TelegramNotifier
 from bot.upbit_client import UpbitPrivate
@@ -79,6 +80,7 @@ class Settings:
     live: bool
     paper_cash: dict[str, float]
     state_path: Path
+    bridge: bool = False  # move Upbit KRW to Bitget and buy there (bot/dca_bridge.py)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -100,6 +102,7 @@ class Settings:
                 "bitget": float(os.getenv("DCA_PAPER_USDT", "1000")),
             },
             state_path=Path(os.getenv("DCA_STATE_PATH", default_state)),
+            bridge=os.getenv("DCA_BRIDGE", "false").strip().lower() == "true",
         )
 
 
@@ -309,6 +312,26 @@ def _fmt(v: float, quote: str) -> str:
 
 # --- run -------------------------------------------------------------------
 
+def run_bridge(s: Settings, state: dict[str, Any], key: str, target: float) -> tuple[list[str], list[str]]:
+    """Move KRW to Bitget first. Returns (message lines, exchanges to buy on, in order)."""
+    if not (s.bridge and s.live and target > 0 and venue_ready("upbit") and venue_ready("bitget")):
+        return [], s.venues
+    up, bg = _upbit(), _bitget()
+    try:
+        lines, venues = dca_bridge.run(
+            up, bg, state, lambda: save_state(s.state_path, state),
+            target_krw=target, usdt_krw=usdt_krw(), trx_precision=bitget_qty_precision(dca_bridge.COIN),
+        )
+        return lines, [v for v in venues if v in s.venues]
+    except Exception as e:  # noqa: BLE001
+        logger.exception("%s 이체 실패", key)
+        # Unknown state: buy nothing with KRW so the weekly cap still holds.
+        return [f"이체 오류: {type(e).__name__}. 업비트와 비트겟 잔고 확인 필요"], [v for v in s.venues if v == "bitget"]
+    finally:
+        up.close()
+        bg.close()
+
+
 def run_slot(s: Settings, slot: datetime, notifier: TelegramNotifier) -> None:
     state = load_state(s.state_path)
     key = slot_key(slot)
@@ -326,7 +349,9 @@ def run_slot(s: Settings, slot: datetime, notifier: TelegramNotifier) -> None:
 
     lines = [f"[적립식 {mode}] {key}", f"공포탐욕 {fng if fng is not None else '-'} ({label}) → 상한의 {mult * 100:.0f}%"]
     week = week_budget(s, mult)
-    for venue in s.venues:
+    bridge_lines, venues = run_bridge(s, state, key, week["target"])
+    lines += bridge_lines
+    for venue in venues:
         if s.live and not venue_ready(venue):
             continue
         v = VENUES[venue]
@@ -596,6 +621,8 @@ def status_text(s: Settings) -> str:
         "매수 비율: 상한의 (100 − 지수)% (지수 0 → 100%, 50 → 50%, 100 → 0%)",
         f"지금 지수: {fng if fng is not None else '-'} ({label}) → 상한의 {mult * 100:.0f}% ({_fmt(s.max_krw * mult, 'KRW')})",
     ]
+    if s.bridge:
+        lines.append("비트겟 이체: 켜짐 (아래 업비트 금액은 비트겟으로 옮겨 매수)")
     week = week_budget(s, mult)
     for venue in s.venues:
         v = VENUES[venue]
@@ -646,6 +673,7 @@ def main() -> None:
     ap.add_argument("--now", action="store_true")
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--send", action="store_true", help="send stdin (UTF-8) to the Telegram chat")
+    ap.add_argument("--bridge-check", action="store_true", help="read-only check for DCA_BRIDGE; moves nothing")
     args = ap.parse_args()
 
     s = Settings.from_env()
@@ -656,6 +684,16 @@ def main() -> None:
             sys.exit("empty message")
         parts = [text[i : i + 4000] for i in range(0, len(text), 4000)]
         sys.exit(0 if all(notifier.send(part) for part in parts) else 1)
+    if args.bridge_check:
+        up, bg = _upbit(), _bitget()
+        try:
+            info = dca_bridge.check(up, bg)
+            print(f"이체 준비됨: 수수료 {info['fee']:g} TRX, 최소 {info['min']:g} TRX, 스위치 {'켜짐' if s.bridge else '꺼짐'}")
+        except httpx.HTTPStatusError as e:
+            sys.exit(f"이체 불가: HTTP {e.response.status_code} {e.request.url.path}")
+        except Exception as e:  # noqa: BLE001
+            sys.exit(f"이체 불가: {e}")
+        return
     if args.status:
         print(status_text(s))
         return
