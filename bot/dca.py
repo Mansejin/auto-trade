@@ -2,7 +2,7 @@
 
 Once per week (default Sunday 14:00 KST), for each exchange that holds cash:
   cash  = Upbit KRW balance / Bitget spot USDT balance
-  buy   = MAX_KRW x Fear & Greed share (100/75/50/25/0 %), never more than cash
+  buy   = MAX_KRW (all exchanges together, Upbit first) x (100 - Fear & Greed index) %, never more than cash
   split = COINS weights (default BTC 70%, XRP 30%)
 No cash, no buy. Deposit any time; the next weekly run picks it up. Never sells.
 
@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import os
+import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -68,12 +69,7 @@ def parse_coins(raw: str) -> list[tuple[str, float]]:
 
 @dataclass
 class Settings:
-    max_krw: float  # weekly cap per exchange = extreme-fear amount
-
-    @property
-    def base_krw(self) -> float:
-        return self.max_krw
-
+    max_krw: float  # weekly cap across all exchanges together (index 0 amount)
     coins: list[tuple[str, float]]
     venues: list[str]
     weekday: int  # Mon=0 .. Sun=6
@@ -91,7 +87,7 @@ class Settings:
         default_state = "/app/data/dca_state.json" if live else "/app/data/dca_state.paper.json"
         venues = [v.strip() for v in os.getenv("DCA_VENUES", "upbit,bitget").split(",") if v.strip() in VENUES]
         return cls(
-            max_krw=float(os.getenv("DCA_MAX_KRW", "50000")),
+            max_krw=float(os.getenv("DCA_MAX_KRW", "100000")),
             coins=parse_coins(os.getenv("DCA_COINS", "BTC:0.7,XRP:0.3")),
             venues=venues,
             weekday=int(os.getenv("DCA_WEEKDAY", "6")),
@@ -257,33 +253,40 @@ def buy(s: Settings, state: dict[str, Any], venue: str, coin: str, amount: float
 
 # --- planning --------------------------------------------------------------
 
-def base_amount(s: Settings, venue: str) -> float:
-    """Weekly base in the venue's quote currency (Bitget: KRW base converted at Upbit KRW-USDT)."""
-    if VENUES[venue]["quote"] == "KRW":
-        return s.base_krw
-    with httpx.Client(timeout=15.0) as c:
-        r = c.get("https://api.upbit.com/v1/ticker", params={"markets": "KRW-USDT"})
-        r.raise_for_status()
-        return s.base_krw / float(r.json()[0]["trade_price"])
+def week_budget(s: Settings, mult: float) -> dict[str, float]:
+    """KRW left for this week, shared by all exchanges.
+
+    target: this week's share (cap x index share) not yet assigned.
+    cap: hard limit on this week's orders, carried-over amounts included.
+    """
+    return {"target": s.max_krw * mult, "cap": s.max_krw}
 
 
 def plan_venue(
-    s: Settings, state: dict[str, Any], pool: float, venue: str, mult: float, base: float
+    s: Settings, state: dict[str, Any], pool: float, venue: str, week: dict[str, float]
 ) -> tuple[list[tuple[str, float]], dict[str, float]]:
-    """Split this week's buy across coins.
+    """Split what is left of this week's budget across coins on one exchange.
 
+    Takes its part out of `week`, so the next exchange only gets the rest.
     A coin share below the exchange minimum carries over to next week until it
     reaches the minimum. Short on cash: buy what fits, drop what doesn't (no backlog).
-    Returns (orders, new carry per coin).
+    Returns (orders, new carry per coin), both in the exchange's quote currency.
     """
     v = VENUES[venue]
-    carry_all = state.setdefault("carry", {})
-    budget = pool / v["buffer"]
+    coins = [c for c, _ in s.coins]
+    cash = pool / v["buffer"]
+    if cash < v["min"]:
+        return [], {c: 0.0 for c in coins}
+    rate = 1.0 if v["quote"] == "KRW" else usdt_krw()
+    # A few won can be left from rounding on the previous exchange: not worth planning.
+    target = week["target"] / rate if week["target"] >= 10 else 0.0
+    budget = min(cash, week["cap"] / rate)
+    old = {c: float(state.setdefault("carry", {}).get(f"{venue}:{c}", 0.0)) for c in coins}
     orders: list[tuple[str, float]] = []
     carry: dict[str, float] = {}
     for coin, w in s.coins:
-        owed = float(carry_all.get(f"{venue}:{coin}", 0.0)) + base * mult * w
-        if mult <= 0 or owed < v["min"]:
+        owed = old[coin] + target * w
+        if owed < v["min"]:
             carry[coin] = owed
             continue
         amt = min(owed, budget)
@@ -293,6 +296,10 @@ def plan_venue(
             continue
         orders.append((coin, amt))
         budget -= amt
+    ordered = sum(a for _, a in orders)
+    used = ordered + sum(carry.values()) - sum(old.values())
+    week["target"] = max(0.0, week["target"] - max(0.0, used) * rate)
+    week["cap"] = max(0.0, week["cap"] - ordered * rate)
     return orders, carry
 
 
@@ -318,22 +325,26 @@ def run_slot(s: Settings, slot: datetime, notifier: TelegramNotifier) -> None:
     save_state(s.state_path, state)
 
     lines = [f"[적립식 {mode}] {key}", f"공포탐욕 {fng if fng is not None else '-'} ({label}) → 상한의 {mult * 100:.0f}%"]
+    week = week_budget(s, mult)
     for venue in s.venues:
         if s.live and not venue_ready(venue):
             continue
         v = VENUES[venue]
         try:
             pool = balance(s, state, venue, v["quote"])
-            plan, carry = plan_venue(s, state, pool, venue, mult, base_amount(s, venue))
+            left = week["target"]
+            plan, carry = plan_venue(s, state, pool, venue, week)
             for coin, amt in carry.items():
-                state["carry"][f"{venue}:{coin}"] = amt
+                state.setdefault("carry", {})[f"{venue}:{coin}"] = amt
             if not plan:
                 if mult <= 0:
                     why = "극단적 탐욕 구간이라 쉼"
-                elif any(carry.values()):
-                    why = "최소 주문 금액까지 다음 주로 넘김"
-                else:
+                elif pool / v["buffer"] < v["min"]:
                     why = f"잔고 부족 ({_fmt(pool, v['quote'])})"
+                elif left < 10:
+                    why = "이번 주 금액을 다른 거래소에서 채움"
+                else:
+                    why = "최소 주문 금액까지 다음 주로 넘김"
                 lines.append(f"{v['name']}: {why}")
                 continue
             for coin, amt in plan:
@@ -428,6 +439,7 @@ def report_text(s: Settings) -> str:
         f"다음 매수: {nxt.strftime('%m-%d')}({WEEKDAY_KO[nxt.weekday()]}) {nxt.strftime('%H:%M')}",
     ]
     tot_value = tot_spent = tot_bot_value = tot_cash = 0.0
+    week = week_budget(s, mult)
     for venue in s.venues:
         v = VENUES[venue]
         q = v["quote"]
@@ -443,7 +455,7 @@ def report_text(s: Settings) -> str:
             continue
         cash = bals[q]
         tot_cash += cash * to_krw
-        plan, _ = plan_venue(s, json.loads(json.dumps(state)), cash, venue, mult, base_amount(s, venue))
+        plan, _ = plan_venue(s, state, cash, venue, week)
         plan_txt = ", ".join(f"{c} {_fmt(a, q)}" for c, a in plan) or "없음"
         lines.append(f"[{v['name']}] 현금 {_fmt(cash, q)} · 이번 주 예정 {plan_txt}")
         for coin, _w in s.coins:
@@ -490,9 +502,29 @@ def report_text(s: Settings) -> str:
 
 # --- telegram commands -----------------------------------------------------
 
-HELP_TEXT = "/status 적립 현황 (잔고·보유·수익률·최근 매수)\n/settings 적립 규칙·설정"
+HELP_TEXT = "/status 적립 현황 (잔고·보유·수익률·최근 매수)\n/settings 적립 규칙·설정\n그 밖의 글은 Claude에게 전달"
 STATUS_CMDS = {"/status", "/현황", "/적립", "/dca"}
 SETTINGS_CMDS = {"/settings", "/설정"}
+
+
+def relay_to_claude(s: Settings, msg: dict[str, Any]) -> str:
+    """Queue a plain message for the Claude session (scripts/claude_telegram.py reads it)."""
+    data = s.state_path.parent
+    text = " ".join((msg.get("text") or msg.get("caption") or "").split())
+    if not text:
+        return "글로 된 메시지만 Claude에게 전달할 수 있습니다."
+    ref = msg.get("reply_to_message") or {}
+    rec = {
+        "at": datetime.now(KST).strftime("%m-%d %H:%M"),
+        "text": text,
+        "reply_to": " ".join((ref.get("text") or ref.get("caption") or "").split())[:200],
+    }
+    with open(data / "claude_inbox.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    beat = data / "claude_listener"
+    if beat.exists() and time.time() - beat.stat().st_mtime < 120:
+        return "Claude에게 전달했습니다."
+    return "지금은 Claude가 듣고 있지 않습니다. PC에서 감시가 켜지면 이 메시지부터 확인합니다."
 
 
 def command_loop(s: Settings, notifier: TelegramNotifier) -> None:
@@ -531,6 +563,9 @@ def command_loop(s: Settings, notifier: TelegramNotifier) -> None:
                         continue
                     text = (msg.get("text") or "").strip()
                     if not text.startswith("/"):
+                        # Only the owner's private chat may instruct Claude.
+                        if str((msg.get("from") or {}).get("id")) == notifier.chat_id:
+                            notifier.send(relay_to_claude(s, msg))
                         continue
                     cmd = text.split()[0].split("@")[0].lower()
                     if cmd in STATUS_CMDS:
@@ -557,10 +592,11 @@ def status_text(s: Settings) -> str:
         f"모드: {'실주문' if s.live else '모의'}",
         f"일정: {schedule_text(s)}",
         f"코인 비율: {coins_text(s)}",
-        f"주간 상한: 거래소마다 {_fmt(s.max_krw, 'KRW')} (비트겟은 USDT 환산, 잔고가 모자라면 있는 만큼)",
+        f"주간 상한: 두 거래소 합쳐서 {_fmt(s.max_krw, 'KRW')} (업비트 먼저, 모자란 만큼 비트겟)",
         "매수 비율: 상한의 (100 − 지수)% (지수 0 → 100%, 50 → 50%, 100 → 0%)",
         f"지금 지수: {fng if fng is not None else '-'} ({label}) → 상한의 {mult * 100:.0f}% ({_fmt(s.max_krw * mult, 'KRW')})",
     ]
+    week = week_budget(s, mult)
     for venue in s.venues:
         v = VENUES[venue]
         if s.live and not venue_ready(venue):
@@ -571,7 +607,7 @@ def status_text(s: Settings) -> str:
         except Exception as e:  # noqa: BLE001
             lines.append(f"{v['name']}: 잔고 조회 실패 — {str(e)[:100]}")
             continue
-        plan, _ = plan_venue(s, json.loads(json.dumps(state)), pool, venue, mult, base_amount(s, venue))
+        plan, _ = plan_venue(s, state, pool, venue, week)
         plan_txt = ", ".join(f"{c} {_fmt(a, v['quote'])}" for c, a in plan) or "매수 없음"
         lines.append(f"{v['name']} 잔고 {_fmt(pool, v['quote'])} → 지금이라면 {plan_txt}")
     for k, t in state["totals"].items():
@@ -609,10 +645,17 @@ def main() -> None:
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--now", action="store_true")
     ap.add_argument("--report", action="store_true")
+    ap.add_argument("--send", action="store_true", help="send stdin (UTF-8) to the Telegram chat")
     args = ap.parse_args()
 
     s = Settings.from_env()
     notifier = TelegramNotifier(os.getenv("TELEGRAM_BOT_TOKEN", ""), os.getenv("TELEGRAM_CHAT_ID", ""))
+    if args.send:
+        text = sys.stdin.buffer.read().decode("utf-8").strip()
+        if not text:
+            sys.exit("empty message")
+        parts = [text[i : i + 4000] for i in range(0, len(text), 4000)]
+        sys.exit(0 if all(notifier.send(part) for part in parts) else 1)
     if args.status:
         print(status_text(s))
         return
