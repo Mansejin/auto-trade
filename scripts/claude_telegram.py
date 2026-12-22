@@ -5,6 +5,7 @@ python scripts/claude_telegram.py send "내용"    봇으로 답장한다
 
 봇(w7)이 받은 일반 메시지는 NAS data/claude_inbox.jsonl에 한 줄씩 쌓인다.
 여기서는 읽은 줄 수만 기억하므로 연결이 끊겨도 메시지를 잃지 않는다.
+감시는 마지막에 켠 하나만 산다. 먼저 켠 쪽은 HANDED_OVER를 출력하고 끝난다(다시 켜지 않는다).
 """
 from __future__ import annotations
 
@@ -12,12 +13,14 @@ import json
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 SSH = [r"C:\Windows\System32\OpenSSH\ssh.exe", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15",
        "-o", "ServerAliveInterval=15", "nas"]
 DATA = "/volume1/docker/p3f8c1a2/data"
 OFFSET = Path.home() / ".claude" / "telegram-notify" / "dca_inbox_lines.txt"
+OWNER = OFFSET.with_name("dca_listener_owner.txt")
 HIDE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -28,6 +31,8 @@ def ssh(cmd: str, stdin: bytes = b"", timeout: int = 90) -> subprocess.Completed
 def listen() -> int:
     seen = int(OFFSET.read_text()) if OFFSET.exists() else 0
     fails = 0
+    me = uuid.uuid4().hex
+    OWNER.write_text(me)
     while True:
         # Remote side waits up to ~50 s; claude_listener's mtime tells the bot someone is reading.
         cmd = (
@@ -41,6 +46,9 @@ def listen() -> int:
             ok = r.returncode == 0
         except subprocess.TimeoutExpired:
             ok = False
+        if OWNER.read_text() != me:
+            print("HANDED_OVER", flush=True)
+            return 0
         if not ok:
             fails += 1
             time.sleep(min(300, 10 * fails))
