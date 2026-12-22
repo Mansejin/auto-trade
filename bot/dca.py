@@ -548,7 +548,7 @@ def relay_to_claude(s: Settings, msg: dict[str, Any]) -> str:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     beat = data / "claude_listener"
     if beat.exists() and time.time() - beat.stat().st_mtime < 120:
-        return "Claude에게 전달했습니다."
+        return ""  # Claude answers itself; no receipt needed
     return "지금은 Claude가 듣고 있지 않습니다. PC에서 감시가 켜지면 이 메시지부터 확인합니다."
 
 
@@ -590,7 +590,8 @@ def command_loop(s: Settings, notifier: TelegramNotifier) -> None:
                     if not text.startswith("/"):
                         # Only the owner's private chat may instruct Claude.
                         if str((msg.get("from") or {}).get("id")) == notifier.chat_id:
-                            notifier.send(relay_to_claude(s, msg))
+                            if note := relay_to_claude(s, msg):
+                                notifier.send(note)
                         continue
                     cmd = text.split()[0].split("@")[0].lower()
                     if cmd in STATUS_CMDS:
