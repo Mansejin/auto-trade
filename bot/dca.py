@@ -320,13 +320,13 @@ def run_bridge(s: Settings, state: dict[str, Any], key: str, target: float) -> t
     try:
         lines, venues = dca_bridge.run(
             up, bg, state, lambda: save_state(s.state_path, state),
-            target_krw=target, usdt_krw=usdt_krw(), trx_precision=bitget_qty_precision(dca_bridge.COIN),
+            target_krw=target, usdt_krw=usdt_krw(),
         )
         return lines, [v for v in venues if v in s.venues]
     except Exception as e:  # noqa: BLE001
         logger.exception("%s 이체 실패", key)
-        # Unknown state: buy nothing with KRW so the weekly cap still holds.
-        return [f"이체 오류: {type(e).__name__}. 업비트와 비트겟 잔고 확인 필요"], [v for v in s.venues if v == "bitget"]
+        # Unknown state: buy nothing, so the weekly cap and the arrival check both hold.
+        return [f"이체 오류: {type(e).__name__}. 이번 주는 쉼. 업비트와 비트겟 잔고 확인 필요"], []
     finally:
         up.close()
         bg.close()
@@ -688,7 +688,7 @@ def main() -> None:
         up, bg = _upbit(), _bitget()
         try:
             info = dca_bridge.check(up, bg)
-            print(f"이체 준비됨: 수수료 {info['fee']:g} TRX, 최소 {info['min']:g} TRX, 스위치 {'켜짐' if s.bridge else '꺼짐'}")
+            print(f"이체 준비됨: 수수료 {info['fee']:g} USDT, 최소 {info['min']:g} USDT, 스위치 {'켜짐' if s.bridge else '꺼짐'}")
         except httpx.HTTPStatusError as e:
             sys.exit(f"이체 불가: HTTP {e.response.status_code} {e.request.url.path}")
         except Exception as e:  # noqa: BLE001

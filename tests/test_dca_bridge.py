@@ -6,12 +6,12 @@ import pytest
 
 from bot import dca, dca_bridge
 
-TRX_KRW, USDT_KRW, FEE = 400.0, 1354.0, 1.0
+USDT_KRW, FEE = 1354.0, 0.5
 
 
 class World:
     def __init__(self, krw=0.0, usdt=0.0, withdraw="ok", arrives=True, own="ADDR"):
-        self.krw, self.trx, self.btrx, self.usdt = krw, 0.0, 0.0, usdt
+        self.krw, self.uusdt, self.usdt = krw, 0.0, usdt
         self.withdraw, self.arrives, self.own = withdraw, arrives, own
         self.sent = 0
         self.spent = 0.0  # KRW value of BTC/XRP bought
@@ -24,35 +24,35 @@ class Up:
         self.w = w
 
     def available_balance(self, c):
-        return {"KRW": self.w.krw, "TRX": self.w.trx}.get(c, 0.0)
+        return {"KRW": self.w.krw, "USDT": self.w.uusdt}.get(c, 0.0)
 
     def place_market_buy(self, market, krw, identifier=None):
         assert krw * 1.0005 <= self.w.krw
         self.w.krw -= krw * 1.0005
-        if market == "KRW-TRX":
-            self.w.trx += krw / TRX_KRW
+        if market == "KRW-USDT":
+            self.w.uusdt += krw / USDT_KRW
         else:
             self.w.spent += krw
         return {"uuid": "1"}
 
     def place_market_sell(self, market, qty, identifier=None):
-        self.w.trx -= qty
-        self.w.krw += qty * TRX_KRW * 0.9995
+        self.w.uusdt -= qty
+        self.w.krw += qty * USDT_KRW * 0.9995
         return {"uuid": "2"}
 
     def wait_order(self, **_):
         return {}
 
     def withdraw_coin(self, *, currency, amount, address, net_type):
-        assert address == "ADDR"
+        assert (currency, address, net_type) == ("USDT", "ADDR", "TRX")
         self.w.sent += 1
         if self.w.withdraw == "refused":
             req = httpx.Request("POST", "https://x")
             raise httpx.HTTPStatusError("no", request=req, response=httpx.Response(400, request=req))
-        assert amount + FEE <= self.w.trx + 1e-6
-        self.w.trx -= amount + FEE
+        assert amount + FEE <= self.w.uusdt + 1e-6
+        self.w.uusdt -= amount + FEE
         if self.w.arrives:
-            self.w.btrx += amount
+            self.w.usdt += amount
         if self.w.withdraw == "timeout":
             raise httpx.ReadTimeout("t")
 
@@ -65,22 +65,18 @@ class Bg:
         self.w = w
 
     def spot_available(self, c):
-        return {"USDT": self.w.usdt, "TRX": self.w.btrx}.get(c, 0.0)
+        return {"USDT": self.w.usdt}.get(c, 0.0)
 
     def deposit_address(self, coin, chain):
+        assert (coin, chain) == ("USDT", "TRC20")
         return {"address": self.w.own}
 
     def place_order(self, *, category, symbol, side, order_type, qty):
-        q = float(qty)
-        if symbol == "TRXUSDT":
-            assert side == "sell" and q <= self.w.btrx + 1e-9
-            self.w.btrx -= q
-            self.w.usdt += q * TRX_KRW / USDT_KRW * 0.999
-        else:
-            usd = q * 100.0
-            assert usd <= self.w.usdt
-            self.w.usdt -= usd
-            self.w.spent += usd * USDT_KRW
+        assert side == "buy" and symbol in ("BTCUSDT", "XRPUSDT")
+        usd = float(qty) * 100.0
+        assert usd <= self.w.usdt
+        self.w.usdt -= usd
+        self.w.spent += usd * USDT_KRW
         return {"orderId": "3"}
 
     def close(self):
@@ -100,7 +96,6 @@ class Note:
 def run(monkeypatch, tmp_path):
     for k in ("UPBIT_ACCESS_KEY", "UPBIT_SECRET_KEY", "BITGET_API_KEY", "BITGET_SECRET_KEY"):
         monkeypatch.setenv(k, "x")
-    monkeypatch.delenv("TRANSFER_WHITELIST_BITGET_TRX", raising=False)
     monkeypatch.setenv("TRANSFER_WHITELIST_BITGET_USDT", "ADDR")
     monkeypatch.setattr(dca.time, "sleep", lambda *_: None)
     monkeypatch.setattr(dca_bridge, "WAIT_SEC", 0)
@@ -150,24 +145,24 @@ def test_enough_usdt_skips_transfer(run):
 def test_refused_withdrawal_rolls_back_and_buys_on_upbit(run):
     w = World(krw=500000, withdraw="refused")
     spent, st, msg = run(w)
-    assert w.trx == pytest.approx(0) and st["bridge"] is None
+    assert w.uusdt == pytest.approx(0) and st["bridge"] is None
     assert 99000 < spent <= 100000 and "거절" in msg
 
 
 def test_wrong_address_moves_nothing(run):
     w = World(krw=500000, own="OTHER")
     spent, _, _ = run(w)
-    assert w.sent == 0 and w.trx == 0 and 99000 < spent <= 100000
+    assert w.sent == 0 and w.uusdt == 0 and 99000 < spent <= 100000
 
 
 def test_late_arrival_is_not_resent_and_is_used_next_week(run):
-    w = World(krw=500000, arrives=False)
+    w = World(krw=500000, usdt=10, arrives=False)
     spent, st, _ = run(w)
     assert spent == 0 and w.sent == 1 and st["bridge"]["stage"] == "sent"
-    w.btrx = st["bridge"]["amount"]
+    w.usdt += st["bridge"]["amount"]
     spent, st, _ = run(w, day=8)
     assert st["bridge"] is None and 96000 < spent <= 100000
-    assert w.krw > 390000  # did not pull another 100,000
+    assert w.krw > 390000 and w.sent == 1  # did not pull another 100,000
 
 
 def test_unclear_response_counts_as_sent(run):
@@ -180,3 +175,11 @@ def test_no_cash(run):
     w = World(krw=23)
     spent, _, _ = run(w)
     assert spent == 0 and w.sent == 0
+
+
+def test_still_missing_next_week_leaves_bitget_alone(run):
+    w = World(krw=500000, usdt=10, arrives=False)
+    run(w)
+    spent, st, msg = run(w, day=8)
+    assert w.sent == 1 and w.usdt == 10 and st["bridge"]["stage"] == "sent"
+    assert 99000 < spent <= 100000 and "확인 필요" in msg

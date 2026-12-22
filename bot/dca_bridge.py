@@ -1,8 +1,9 @@
 """Optional step for the DCA bot: move Upbit KRW to Bitget so coins are bought there.
 
-Upbit KRW -> buy TRX -> withdraw to the owner's Bitget address -> sell TRX for USDT.
+Upbit KRW -> buy USDT -> withdraw over Tron to the owner's Bitget address.
+USDT over Tron had no Upbit withdrawal fee on 2026-12-23 (TRX: 0.9 TRX); the fee is read before each transfer.
 Off unless DCA_BRIDGE=true. Every outcome leaves the money in one known place:
-  - refused before sending (HTTP 4xx): TRX is sold back to KRW, coins are bought on Upbit
+  - refused before sending (HTTP 4xx): USDT is sold back to KRW, coins are bought on Upbit
   - sent but late or unclear: nothing is re-sent or re-bought; the next run picks it up
 """
 from __future__ import annotations
@@ -17,19 +18,20 @@ import httpx
 
 logger = logging.getLogger("dca.bridge")
 
-COIN = "TRX"
-NET = "TRX"
+COIN = "USDT"
+NET = "TRX"  # Upbit's name for the Tron network
+BITGET_CHAIN = "TRC20"
 MIN_KRW = 10_000.0  # below this the withdrawal fee is not worth it
 WAIT_SEC = 30 * 60
 POLL_SEC = 20
 
 
 def whitelist_address() -> str:
-    return (os.getenv("TRANSFER_WHITELIST_BITGET_TRX") or os.getenv("TRANSFER_WHITELIST_BITGET_USDT") or "").strip()
+    return os.getenv("TRANSFER_WHITELIST_BITGET_USDT", "").strip()
 
 
 def withdraw_chance(up: Any) -> dict[str, Any]:
-    """Upbit's fee, minimum and whether this key may withdraw TRX (read only)."""
+    """Upbit's fee, minimum and whether this key may withdraw USDT (read only)."""
     query = {"currency": COIN, "net_type": NET}
     resp = up._client.get("/v1/withdraws/chance", params=query, headers=up._auth_header(query))
     resp.raise_for_status()
@@ -47,21 +49,13 @@ def check(up: Any, bg: Any) -> dict[str, Any]:
     addr = whitelist_address()
     if not addr:
         raise RuntimeError("비트겟 입금 주소가 설정에 없음")
-    own = str(bg.deposit_address(COIN, NET).get("address") or "").strip()
+    own = str(bg.deposit_address(COIN, BITGET_CHAIN).get("address") or "").strip()
     if own != addr:
-        raise RuntimeError("설정된 주소가 내 비트겟 TRX 입금 주소와 다름")
+        raise RuntimeError("설정된 주소가 내 비트겟 USDT(트론) 입금 주소와 다름")
     info = withdraw_chance(up)
     if not info["can"]:
-        raise RuntimeError("업비트가 지금 TRX 출금을 막고 있음")
+        raise RuntimeError("업비트가 지금 USDT 출금을 막고 있음")
     return {**info, "address": addr}
-
-
-def _sell_on_bitget(bg: Any, qty: float, precision: int) -> float:
-    before = bg.spot_available("USDT")
-    q = math.floor(qty * 10**precision) / 10**precision
-    bg.place_order(category="SPOT", symbol=f"{COIN}USDT", side="sell", order_type="market", qty=f"{q:.{precision}f}")
-    time.sleep(3)
-    return bg.spot_available("USDT") - before
 
 
 def _arrived(bg: Any, pend: dict[str, Any]) -> bool:
@@ -89,22 +83,20 @@ def run(
     *,
     target_krw: float,
     usdt_krw: float,
-    trx_precision: int,
 ) -> tuple[list[str], list[str]]:
     """Return (message lines, exchanges allowed to buy this week)."""
     lines: list[str] = []
     pend = state.get("bridge")
     if pend:
         if pend["stage"] != "sent":
-            return ["이체: 지난번에 산 TRX가 업비트에 남아 있을 수 있음. 확인 전까지 이체를 쉬고 업비트에서 매수"], ["upbit", "bitget"]
+            return ["이체: 지난번에 산 USDT가 업비트에 남아 있을 수 있음. 확인 전까지 이체를 쉬고 업비트에서 매수"], ["upbit", "bitget"]
         if not _arrived(bg, pend):
-            return [f"이체: 지난번에 보낸 {pend['amount']:g} TRX가 아직 비트겟에 없음. 확인 필요"], ["upbit", "bitget"]
-        got = _sell_on_bitget(bg, pend["amount"], trx_precision)
+            return [f"이체: 지난번에 보낸 {pend['amount']:,.2f} USDT가 아직 비트겟에 없음. 확인 필요"], ["upbit"]
         state["bridge"] = None
         save()
-        lines.append(f"이체: 지난번에 보낸 TRX 도착 → {got:,.2f} USDT")
+        lines.append(f"이체: 지난번에 보낸 {pend['amount']:,.2f} USDT 도착")
 
-    need = target_krw - bg.spot_available("USDT") * usdt_krw
+    need = target_krw - bg.spot_available(COIN) * usdt_krw
     spend = math.floor(min(need, up.available_balance("KRW") / 1.001))
     if spend < MIN_KRW:
         if need >= MIN_KRW:
@@ -118,13 +110,13 @@ def run(
         reason = str(e) if isinstance(e, RuntimeError) else type(e).__name__
         return [*lines, f"이체 안 함: {reason[:100]}. 업비트에서 매수"], ["upbit", "bitget"]
 
-    trx_before = up.available_balance(COIN)
+    held_before = up.available_balance(COIN)
     state["bridge"] = {"stage": "buying", "krw": spend}
     save()
     order = up.place_market_buy(f"KRW-{COIN}", spend, identifier=up.make_identifier("dcabridge"))
     up.wait_order(uuid_str=order.get("uuid"), timeout_sec=20)
     time.sleep(2)
-    bought = up.available_balance(COIN) - trx_before
+    bought = up.available_balance(COIN) - held_before
     amount = math.floor((bought - info["fee"]) * 1e6) / 1e6
 
     refused = ""
@@ -152,13 +144,13 @@ def run(
         up.wait_order(uuid_str=order.get("uuid"), timeout_sec=20)
         state["bridge"] = None
         save()
-        return [*lines, f"이체 안 함: {refused}. TRX를 원화로 되돌리고 업비트에서 매수"], ["upbit", "bitget"]
+        return [*lines, f"이체 안 함: {refused}. USDT를 원화로 되돌리고 업비트에서 매수"], ["upbit", "bitget"]
 
     if not _wait(bg, pend):
-        lines.append(f"이체: {amount:g} TRX를 보냈지만 30분 안에 도착하지 않음. 다음 회차에 이어서 처리")
-        return lines, ["bitget"]
-    got = _sell_on_bitget(bg, amount, trx_precision)
+        lines.append(f"이체: {amount:,.2f} USDT를 보냈지만 30분 안에 도착하지 않음. 이번 주는 쉬고 다음 회차에 이어서 처리")
+        # Spending USDT now would hide the late deposit in the balance comparison.
+        return lines, []
     state["bridge"] = None
     save()
-    lines.append(f"이체: 업비트 {spend:,.0f}원 → 비트겟 {got:,.2f} USDT")
+    lines.append(f"이체: 업비트 {spend:,.0f}원 → 비트겟 {amount:,.2f} USDT")
     return lines, ["bitget"]
