@@ -1,4 +1,4 @@
-"""Low-cash reminder the day before the weekly buy. No network, no orders."""
+"""Reminder the day before the weekly buy while cash is under 4 weeks of the cap. No network, no orders."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -41,11 +41,11 @@ def test_sends_once_in_the_last_24h(env):
     dca.remind_low_cash(s, SAT, n)
     dca.remind_low_cash(s, SAT.replace(hour=20), n)
     assert len(n.sent) == 1
-    assert "12-27(일) 14:00" in n.sent[0] and "85,000원" in n.sent[0] and "86,000원 더 필요" in n.sent[0]
+    assert "12-27(일) 14:00" in n.sent[0] and "이번 주 예정: 85,000원" in n.sent[0] and "4주 치(400,000원)까지 400,000원 더 필요" in n.sent[0]
     assert dca.load_state(s.state_path)["slots"] == {}  # Sunday's buy still runs
 
 
-@pytest.mark.parametrize("upbit,bitget,count", [(85_100, 0, 0), (85_000, 0, 1), (40_000, 40, 0)])
+@pytest.mark.parametrize("upbit,bitget,count", [(400_000, 0, 0), (399_000, 0, 1), (200_000, 150, 0)])
 def test_enough_cash_is_quiet(env, upbit, bitget, count):
     s, cash = env
     cash.update(upbit=upbit, bitget=bitget)

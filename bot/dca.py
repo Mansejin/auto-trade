@@ -645,26 +645,29 @@ def status_text(s: Settings) -> str:
     return "\n".join(lines)
 
 
+LOW_CASH_WEEKS = 4  # remind while cash is below this many weeks of the full weekly cap
+
+
 def low_cash_text(s: Settings, state: dict[str, Any], slot: datetime) -> str:
-    """Reminder text when cash on all exchanges can't cover the next buy, else ""."""
+    """Reminder text when cash on all exchanges is below LOW_CASH_WEEKS of buys, else ""."""
     fng = fetch_fng()
-    need = s.max_krw * (FNG_FAIL_MULT if fng is None else tier_for(fng)[0])
-    cash = usable = 0.0
+    week = s.max_krw * (FNG_FAIL_MULT if fng is None else tier_for(fng)[0])
+    need = s.max_krw * LOW_CASH_WEEKS
+    cash = 0.0
     for venue in s.venues:
         if s.live and not venue_ready(venue):
             continue
         v = VENUES[venue]
         krw = balance(s, state, venue, v["quote"]) * (1.0 if v["quote"] == "KRW" else usdt_krw())
         cash += krw
-        usable += krw / v["buffer"]
-    if usable >= need:
+    if cash >= need:
         return ""
-    short = math.ceil((need - usable) * VENUES["upbit"]["buffer"] / 1000) * 1000
+    short = math.ceil((need - cash) / 1000) * 1000
     return (
-        f"[적립식] 매수할 돈이 부족합니다\n"
+        f"[적립식] 잔고가 {LOW_CASH_WEEKS}주 치보다 적습니다\n"
         f"다음 매수: {slot.strftime('%m-%d')}({WEEKDAY_KO[slot.weekday()]}) {slot.strftime('%H:%M')}\n"
-        f"예정 금액: {_fmt(need, 'KRW')} (공포탐욕 {fng if fng is not None else '조회 실패'})\n"
-        f"지금 잔고: {_fmt(cash, 'KRW')} · 업비트에 {_fmt(short, 'KRW')} 더 필요"
+        f"이번 주 예정: {_fmt(week, 'KRW')} (공포탐욕 {fng if fng is not None else '조회 실패'})\n"
+        f"지금 잔고: {_fmt(cash, 'KRW')} · {LOW_CASH_WEEKS}주 치({_fmt(need, 'KRW')})까지 {_fmt(short, 'KRW')} 더 필요"
     )
 
 
