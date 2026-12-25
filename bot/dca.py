@@ -645,6 +645,44 @@ def status_text(s: Settings) -> str:
     return "\n".join(lines)
 
 
+def low_cash_text(s: Settings, state: dict[str, Any], slot: datetime) -> str:
+    """Reminder text when cash on all exchanges can't cover the next buy, else ""."""
+    fng = fetch_fng()
+    need = s.max_krw * (FNG_FAIL_MULT if fng is None else tier_for(fng)[0])
+    cash = usable = 0.0
+    for venue in s.venues:
+        if s.live and not venue_ready(venue):
+            continue
+        v = VENUES[venue]
+        krw = balance(s, state, venue, v["quote"]) * (1.0 if v["quote"] == "KRW" else usdt_krw())
+        cash += krw
+        usable += krw / v["buffer"]
+    if usable >= need:
+        return ""
+    short = math.ceil((need - usable) * VENUES["upbit"]["buffer"] / 1000) * 1000
+    return (
+        f"[적립식] 매수할 돈이 부족합니다\n"
+        f"다음 매수: {slot.strftime('%m-%d')}({WEEKDAY_KO[slot.weekday()]}) {slot.strftime('%H:%M')}\n"
+        f"예정 금액: {_fmt(need, 'KRW')} (공포탐욕 {fng if fng is not None else '조회 실패'})\n"
+        f"지금 잔고: {_fmt(cash, 'KRW')} · 업비트에 {_fmt(short, 'KRW')} 더 필요"
+    )
+
+
+def remind_low_cash(s: Settings, now: datetime, notifier: TelegramNotifier) -> None:
+    """Once per slot, within 24 h before it. Reads balances only, never orders."""
+    slot = last_slot(s, now) + timedelta(days=7)
+    if not notifier.enabled or slot - now > timedelta(hours=24):
+        return
+    state = load_state(s.state_path)
+    if state.get("cash_checked") == slot_key(slot):
+        return
+    text = low_cash_text(s, state, slot)
+    if text and not notifier.send(text):
+        return  # not delivered: try again next minute
+    state["cash_checked"] = slot_key(slot)
+    save_state(s.state_path, state)
+
+
 def loop(s: Settings, notifier: TelegramNotifier) -> None:
     import threading  # noqa: PLC0415
 
@@ -660,6 +698,10 @@ def loop(s: Settings, notifier: TelegramNotifier) -> None:
             logger.exception("회차 실행 오류")
             notifier.send("[적립식] 오류 발생 — 로그 확인 필요")
             time.sleep(600)
+        try:
+            remind_low_cash(s, datetime.now(KST), notifier)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("잔고 알림 실패: %s", type(e).__name__)
         time.sleep(60)
 
 
