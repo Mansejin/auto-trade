@@ -27,10 +27,9 @@ from typing import Any
 
 import httpx
 
-from bot import dca_bridge
+from bot import dca_bridge, e1
 from bot.bitget_client import BitgetPrivate
 from bot.telegram_notify import TelegramNotifier
-from bot.upbit_client import UpbitPrivate
 
 logger = logging.getLogger("dca")
 
@@ -187,8 +186,8 @@ def bitget_qty_precision(coin: str) -> int:
 
 # --- exchanges -------------------------------------------------------------
 
-def _upbit() -> UpbitPrivate:
-    return UpbitPrivate(os.environ["UPBIT_ACCESS_KEY"], os.environ["UPBIT_SECRET_KEY"])
+def _upbit() -> e1.SharedUpbit:
+    return e1.SharedUpbit(os.environ["UPBIT_ACCESS_KEY"], os.environ["UPBIT_SECRET_KEY"])
 
 
 def _bitget() -> BitgetPrivate:
@@ -527,7 +526,7 @@ def report_text(s: Settings) -> str:
 
 # --- telegram commands -----------------------------------------------------
 
-HELP_TEXT = "/status 적립 현황 (잔고·보유·수익률·최근 매수)\n/settings 적립 규칙·설정\n그 밖의 글은 Claude에게 전달"
+HELP_TEXT = "/status 적립 현황 (잔고·보유·수익률·최근 매수)\n/settings 적립 규칙·설정\n/e1 E1 실험 현황\n그 밖의 글은 Claude에게 전달"
 STATUS_CMDS = {"/status", "/현황", "/적립", "/dca"}
 SETTINGS_CMDS = {"/settings", "/설정"}
 
@@ -598,6 +597,8 @@ def command_loop(s: Settings, notifier: TelegramNotifier) -> None:
                         reply = report_text(s)
                     elif cmd in SETTINGS_CMDS:
                         reply = status_text(s)
+                    elif cmd == "/e1":
+                        reply = e1.report_file()
                     else:
                         reply = HELP_TEXT
                     notifier.send(reply)

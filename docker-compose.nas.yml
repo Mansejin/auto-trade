@@ -327,6 +327,39 @@ services:
       DCA_HOUR: ${DCA_HOUR:-14}
       DCA_MINUTE: ${DCA_MINUTE:-0}
       DCA_GRACE_HOURS: ${DCA_GRACE_HOURS:-12}
+      # DCA never sees E1's money. Start w8 first: without this file DCA buys nothing.
+      E1_RESERVE_PATH: /app/data/e1_state.json
+    volumes:
+      - ./bot:/app/bot:ro
+      - ./data:/app/data
+    networks:
+      - net
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  w8:
+    # E1 pot (bot/e1.py): splits deposits, books manual trades, tells every +5%. Places no orders.
+    image: p3f8c1a2-w1:latest
+    container_name: p3f8c1a2-w8
+    restart: unless-stopped
+    dns: [1.1.1.1, 8.8.8.8, 168.126.63.1]
+    user: "0:0"
+    command: ["python", "-m", "bot.e1"]
+    environment:
+      TZ: Asia/Seoul
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      UPBIT_ACCESS_KEY: ${UPBIT_ACCESS_KEY:-}
+      UPBIT_SECRET_KEY: ${UPBIT_SECRET_KEY:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      E1_SHARE: ${E1_SHARE:-0.2}
+      E1_END: ${E1_END:-2027-12-27}
+      DCA_WEEKDAY: ${DCA_WEEKDAY:-6}
+      DCA_HOUR: ${DCA_HOUR:-14}
+      DCA_MINUTE: ${DCA_MINUTE:-0}
     volumes:
       - ./bot:/app/bot:ro
       - ./data:/app/data

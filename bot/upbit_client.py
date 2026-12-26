@@ -96,6 +96,20 @@ class UpbitPrivate:
                 return float(row.get("balance") or 0.0)
         return 0.0
 
+    def deposits(self, currency: str) -> list[dict[str, Any]]:
+        """Latest 100 finished deposits, newest first. Needs the 입금조회 permission."""
+        query = {"currency": currency.upper(), "state": "ACCEPTED", "limit": 100}
+        resp = self._client.get("/v1/deposits", params=query, headers=self._auth_header(query))
+        resp.raise_for_status()
+        return resp.json()
+
+    def closed_orders(self, market: str) -> list[dict[str, Any]]:
+        """Finished or cancelled orders of the last 7 days, newest first. Needs the 주문조회 permission."""
+        query = {"market": market, "limit": 100}
+        resp = self._client.get("/v1/orders/closed", params=query, headers=self._auth_header(query))
+        resp.raise_for_status()
+        return resp.json()
+
     def get_order(self, *, uuid_str: str | None = None, identifier: str | None = None) -> dict[str, Any]:
         if not uuid_str and not identifier:
             raise ValueError("uuid or identifier required")
