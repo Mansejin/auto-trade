@@ -329,6 +329,7 @@ services:
       DCA_GRACE_HOURS: ${DCA_GRACE_HOURS:-12}
       # DCA never sees E1's money. Start w8 first: without this file DCA buys nothing.
       E1_RESERVE_PATH: /app/data/e1_state.json
+      DCA_AUTO_MAX_KRW: ${DCA_AUTO_MAX_KRW:-300000}
     volumes:
       - ./bot:/app/bot:ro
       - ./data:/app/data

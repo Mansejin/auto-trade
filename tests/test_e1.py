@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import httpx
 import pytest
@@ -77,7 +77,7 @@ def test_any_weekly_amount_is_split_once(env):
     e1.tick(s, st, up, MON); e1.tick(s, st, up, MON)
     assert st["cash"] == 60_000 + 7_400 and "old" not in st["deposits"]
     up.deps = [dep("late", 100_000, "2027-12-28T09:00:00+09:00")]
-    e1.tick(s, st, up, MON.replace(month=12, day=28)); assert st["cash"] == 67_400
+    e1.tick(s, st, up, MON.replace(month=12, day=28)); assert st["cash"] == 67_400 and st["deposits"]["late"]["e1"] == 0
 
 
 def test_spent_deposit_is_not_claimed(env):
@@ -234,3 +234,18 @@ def test_review_scores_by_code_and_replaces_lessons(env, monkeypatch):
 
 def test_key_expiry_warning(env):
     assert e1.key_expiry(Up(), MON) == [] and "18일" in e1.key_expiry(Up(), MON.replace(month=7, day=11))[0]
+
+
+def test_dca_cap_follows_steady_deposits_not_lumps(env, monkeypatch):
+    s, st = env
+    now = datetime.now(e1.KST)
+    dep = lambda days, amount: {"at": (now - timedelta(days=days)).isoformat(), "amount": amount, "e1": amount * 0.2}
+    assert dca.auto_cap([dep(3, 72_000_000)], now) == 0  # 목돈 한 번
+    assert dca.auto_cap([dep(d, 250_000) for d in range(1, 80, 7)], now) == 200_000  # 매주
+    assert dca.auto_cap([dep(d, 1_000_000) for d in (5, 35, 65)], now) == 200_000  # 매달
+    monkeypatch.setenv("E1_RESERVE_PATH", str(s.path)); monkeypatch.setenv("DCA_MAX_KRW", "100000")
+    d = dca.Settings.from_env(); assert d.max_krw == 100_000
+    for amount, cap in ((250_000, 200_000), (9_000_000, 300_000), (50_000, 100_000)):
+        st["deposits"] = {str(i): dep(i, amount) for i in range(1, 80, 7)}; e1.save_state(s, st)
+        assert d.max_krw == cap
+    s.path.write_text("{", encoding="utf-8"); assert d.max_krw == 100_000

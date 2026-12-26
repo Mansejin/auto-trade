@@ -104,11 +104,12 @@ def split_deposits(s: Settings, st: dict[str, Any], up: UpbitPrivate) -> list[st
         done = r.get("done_at")
         if r.get("state") != "ACCEPTED" or not done or r["uuid"] in st["deposits"]:
             continue
-        if datetime.fromisoformat(done) < datetime.fromisoformat(st["since"]) or done[:10] > s.end:
+        if datetime.fromisoformat(done) < datetime.fromisoformat(st["since"]):
             continue
         amount = float(r["amount"])
         # 이미 쓴 돈을 E1 몫으로 적지 않는다
-        take = max(0, min(math.floor(amount * s.share), math.floor(up.available_balance("KRW") - st["cash"])))
+        share = s.share if done[:10] <= s.end else 0  # 끝난 뒤에도 적는다. 적립 상한이 이 기록을 본다
+        take = max(0, min(math.floor(amount * share), math.floor(up.available_balance("KRW") - st["cash"])))
         st["cash"] += take
         st["deposits"][r["uuid"]] = {"at": done, "amount": amount, "e1": take}
         save_state(s, st)

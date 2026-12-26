@@ -69,7 +69,7 @@ def parse_coins(raw: str) -> list[tuple[str, float]]:
 
 @dataclass
 class Settings:
-    max_krw: float  # weekly cap across all exchanges together (index 0 amount)
+    base_krw: float  # lowest weekly cap across all exchanges together (index 0 amount)
     coins: list[tuple[str, float]]
     venues: list[str]
     weekday: int  # Mon=0 .. Sun=6
@@ -88,7 +88,7 @@ class Settings:
         default_state = "/app/data/dca_state.json" if live else "/app/data/dca_state.paper.json"
         venues = [v.strip() for v in os.getenv("DCA_VENUES", "upbit,bitget").split(",") if v.strip() in VENUES]
         return cls(
-            max_krw=float(os.getenv("DCA_MAX_KRW", "100000")),
+            base_krw=float(os.getenv("DCA_MAX_KRW", "100000")),
             coins=parse_coins(os.getenv("DCA_COINS", "BTC:0.7,XRP:0.3")),
             venues=venues,
             weekday=int(os.getenv("DCA_WEEKDAY", "6")),
@@ -103,6 +103,29 @@ class Settings:
             state_path=Path(os.getenv("DCA_STATE_PATH", default_state)),
             bridge=os.getenv("DCA_BRIDGE", "false").strip().lower() == "true",
         )
+
+    @property
+    def max_krw(self) -> float:
+        """Weekly cap. Follows deposits up from base_krw, never past DCA_AUTO_MAX_KRW, never below base_krw."""
+        path = os.getenv("E1_RESERVE_PATH", "").strip()
+        try:
+            deposits = json.loads(Path(path).read_text(encoding="utf-8"))["deposits"].values() if path else []
+        except (OSError, ValueError, KeyError):
+            return self.base_krw  # the balance check reads the same file and stops the buy
+        return max(self.base_krw, min(auto_cap(deposits, datetime.now(KST)), float(os.getenv("DCA_AUTO_MAX_KRW", "300000"))))
+
+
+def auto_cap(deposits: Any, now: datetime) -> float:
+    """Weekly DCA money from deposits: middle one of the last three 28-day sums / 4, in 10,000 won steps.
+
+    The middle one, so a single lump sum never moves it. Weekly and monthly depositors get the same result.
+    """
+    sums = [0.0, 0.0, 0.0]
+    for d in deposits:
+        i = (now - datetime.fromisoformat(d["at"])).days // 28
+        if 0 <= i < 3:
+            sums[i] += d["amount"] - d["e1"]
+    return math.floor(sorted(sums)[1] / 4 / 10_000) * 10_000
 
 
 def schedule_text(s: Settings) -> str:
@@ -341,12 +364,12 @@ def run_slot(s: Settings, slot: datetime, notifier: TelegramNotifier) -> None:
     fng = fetch_fng()
     mult, label = (FNG_FAIL_MULT, "지수 조회 실패 → 상한의 50%") if fng is None else tier_for(fng)
     mode = "실주문" if s.live else "모의"
-    slot_rec: dict[str, Any] = {"at": datetime.now(KST).isoformat(timespec="seconds"), "fng": fng, "mult": mult, "orders": []}
+    slot_rec: dict[str, Any] = {"at": datetime.now(KST).isoformat(timespec="seconds"), "fng": fng, "mult": mult, "cap": s.max_krw, "orders": []}
     # Mark the slot first so a crash can never buy twice in one week.
     state["slots"][key] = {**slot_rec, "result": "pending"}
     save_state(s.state_path, state)
 
-    lines = [f"[적립식 {mode}] {key}", f"공포탐욕 {fng if fng is not None else '-'} ({label}) → 상한의 {mult * 100:.0f}%"]
+    lines = [f"[적립식 {mode}] {key}", f"공포탐욕 {fng if fng is not None else '-'} ({label}) → 상한 {_fmt(s.max_krw, 'KRW')}의 {mult * 100:.0f}%"]
     week = week_budget(s, mult)
     bridge_lines, venues = run_bridge(s, state, key, week["target"])
     lines += bridge_lines
