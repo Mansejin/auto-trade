@@ -103,6 +103,12 @@ class UpbitPrivate:
         resp.raise_for_status()
         return resp.json()
 
+    def key_expiry(self) -> str:
+        """When this API key expires (ISO 8601)."""
+        resp = self._client.get("/v1/api_keys", headers=self._auth_header())
+        resp.raise_for_status()
+        return next(k["expire_at"] for k in resp.json() if k["access_key"] == self.access_key)
+
     def closed_orders(self, market: str) -> list[dict[str, Any]]:
         """Finished or cancelled orders of the last 7 days, newest first. Needs the 주문조회 permission."""
         query = {"market": market, "limit": 100}

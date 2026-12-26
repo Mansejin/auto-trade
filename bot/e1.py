@@ -1,7 +1,10 @@
-"""E1 주머니: 직접 매매하는 돈을 적립 봇과 나누고, 오르면 알린다. **주문은 내지 않는다.**
+"""E1 주머니: 적립 봇과 나눈 돈을 주 1회 AI 판단(bot/e1_ai.py)으로 굴린다.
 
   - 원화 입금이 확인될 때마다 E1_SHARE 만큼을 E1 몫으로 적는다. 나머지는 적립 봇 몫이다
-  - 업비트 앱에서 직접 사고판 BTC·ETH 를 찾아 E1 장부에 옮긴다. 적립 봇이 산 것은 뺀다
+  - 매주 월요일 09:30 KST 에 목표 비중을 받아 E1 돈과 E1 수량 안에서만 사고판다
+  - 기본은 제안만 보낸다. 주문은 E1_LIVE=true 와 E1_LIVE_CONFIRM=REAL_MONEY_OK 가 모두 있어야 낸다
+  - 석 달마다 판단 기록을 채점해 교훈을 고친다. 돈 비율·주문 스위치·코드는 바꾸지 못한다
+  - 끝난 BTC·ETH 주문을 찾아 E1 장부에 옮긴다. 앱에서 직접 한 것도 넣고, 적립 봇이 산 것은 뺀다
   - 산 값보다 5% 오를 때마다 텔레그램으로 한 번 알린다
   - 적립 봇은 SharedUpbit 로 잔고를 읽어 E1 몫을 못 본다
 
@@ -22,6 +25,7 @@ from typing import Any
 
 import httpx
 
+from bot import e1_ai
 from bot.telegram_notify import TelegramNotifier
 from bot.upbit_client import UpbitPrivate
 
@@ -30,6 +34,7 @@ logger = logging.getLogger("e1")
 KST = timezone(timedelta(hours=9))
 COINS = ("BTC", "ETH")
 STEP = 5  # 산 값보다 5% 오를 때마다 알림 한 번
+MIN_KRW = 5000  # 업비트 최소 주문
 
 
 # --- 적립 봇과 나누기 ---------------------------------------------------------
@@ -61,6 +66,7 @@ class Settings:
         if not 0 <= self.share <= 1:
             raise ValueError("E1_SHARE 는 0~1")
         self.end = os.getenv("E1_END", "2027-12-27")  # 이 날까지 들어온 입금만 나눈다
+        self.live = os.getenv("E1_LIVE", "").strip().lower() == "true" and os.getenv("E1_LIVE_CONFIRM", "").strip() == "REAL_MONEY_OK"
         self.path = Path(os.getenv("E1_STATE_PATH", "/app/data/e1_state.json"))
         self.dca_state = Path(os.getenv("DCA_STATE_PATH", "/app/data/dca_state.json"))
         self.dca = (int(os.getenv("DCA_WEEKDAY", "6")), int(os.getenv("DCA_HOUR", "14")) * 60 + int(os.getenv("DCA_MINUTE", "0")))
@@ -110,7 +116,7 @@ def split_deposits(s: Settings, st: dict[str, Any], up: UpbitPrivate) -> list[st
     return lines
 
 
-# --- 직접 매매 기록 -----------------------------------------------------------
+# --- 주문 기록 -----------------------------------------------------------
 
 def dca_orders(s: Settings) -> set[str]:
     if not s.dca_state.exists():
@@ -119,7 +125,7 @@ def dca_orders(s: Settings) -> set[str]:
     return {o["order_id"] for r in slots.values() for o in r.get("orders") or [] if o.get("order_id")}
 
 
-def book(st: dict[str, Any], coin: str, side: str, funds: float, fee: float, qty: float, day: str) -> list[str]:
+def book(st: dict[str, Any], coin: str, side: str, funds: float, fee: float, qty: float, day: str, who: str = "직접") -> list[str]:
     pot = st["coins"][coin]
     if side == "bid":
         spent = funds + fee
@@ -127,7 +133,7 @@ def book(st: dict[str, Any], coin: str, side: str, funds: float, fee: float, qty
         pot.update(qty=pot["qty"] + qty, cost=pot["cost"] + spent, bought=pot["bought"] or day, step=0)
         st["cash"] = max(0.0, -over)
         avg = pot["cost"] / pot["qty"]
-        lines = [f"{coin} 직접 매수 확인: {spent:,.0f}원 · E1 보유 {pot['qty']:.8f} {coin} · 평균 {avg:,.0f}원"]
+        lines = [f"{coin} {who} 매수 확인: {spent:,.0f}원 · E1 보유 {pot['qty']:.8f} {coin} · 평균 {avg:,.0f}원"]
         if over > 1:
             lines.append(f"주의: E1 현금보다 {over:,.0f}원 더 썼습니다. 적립할 돈에서 나간 것입니다")
         return lines
@@ -140,14 +146,14 @@ def book(st: dict[str, Any], coin: str, side: str, funds: float, fee: float, qty
     pot.update(qty=left, cost=pot["cost"] - cost)
     if left < 1e-8:
         pot.update(qty=0.0, cost=0.0, bought=None, step=0)
-    lines = [f"{coin} 직접 매도 확인: {got:,.0f}원 (산 값 {cost:,.0f}원, {got - cost:+,.0f}원, {got / cost - 1:+.1%})"]
+    lines = [f"{coin} {who} 매도 확인: {got:,.0f}원 (산 값 {cost:,.0f}원, {got - cost:+,.0f}원, {got / cost - 1:+.1%})"]
     if qty - mine > 1e-8:
         lines.append(f"주의: E1 수량보다 {qty - mine:.8f} {coin} 더 팔렸습니다. 적립한 코인에서 나간 것입니다")
     return lines
 
 
 def find_orders(s: Settings, st: dict[str, Any], up: UpbitPrivate) -> list[str]:
-    """시작한 뒤 앱에서 직접 낸 BTC·ETH 주문을 시간 순서로 장부에 옮긴다."""
+    """시작한 뒤 끝난 BTC·ETH 주문을 시간 순서로 장부에 옮긴다. AI 주문은 identifier 가 e1 로 시작한다."""
     new = []
     for coin in COINS:
         for r in up.closed_orders(f"KRW-{coin}"):
@@ -158,12 +164,104 @@ def find_orders(s: Settings, st: dict[str, Any], up: UpbitPrivate) -> list[str]:
     dca = dca_orders(s) if new else set()
     for at, coin, uid in sorted(new):
         o = up.get_order(uuid_str=uid)
-        if uid not in dca and not str(o.get("identifier") or "").startswith("dca"):
+        name = str(o.get("identifier") or "")
+        if uid not in dca and not name.startswith("dca"):
             funds = sum(float(t["funds"]) for t in o.get("trades") or [])
-            lines += book(st, coin, o["side"], funds, float(o.get("paid_fee") or 0), float(o["executed_volume"]), at[:10])
+            lines += book(st, coin, o["side"], funds, float(o.get("paid_fee") or 0), float(o["executed_volume"]), at[:10], "AI" if name.startswith("e1") else "직접")
         st["orders"] = [*st["orders"], uid][-500:]
         save_state(s, st)
     return lines
+
+
+# --- AI 판단과 주문 -----------------------------------------------------------
+
+def total(st: dict[str, Any], px: dict[str, float]) -> float:
+    return st["cash"] + sum(p["qty"] * px[c] for c, p in st["coins"].items())
+
+
+def trade(s: Settings, st: dict[str, Any], up: UpbitPrivate, target: dict[str, int], px: dict[str, float], now: datetime) -> list[str]:
+    """목표 비중까지 E1 수량만 팔고, 그 다음 E1 현금 안에서 산다. 보내다 끊긴 주문은 다시 내지 않고 다음 주에 맞춘다."""
+    lines: list[str] = []
+    all_ = total(st, px)
+    gap = {c: all_ * target[c] / 100 - st["coins"][c]["qty"] * px[c] for c in COINS}
+    small = max(MIN_KRW, all_ * 0.1)  # 작은 차이로 비용만 쓰지 않는다
+
+    def send(coin: str, side: str, amount: float) -> None:
+        id_ = up.make_identifier("e1")
+        try:
+            (up.place_market_buy if side == "매수" else up.place_market_sell)(f"KRW-{coin}", amount, identifier=id_)
+            up.wait_order(identifier=id_, timeout_sec=20)
+        except httpx.HTTPError as e:
+            why = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else type(e).__name__
+            lines.append(f"{coin} {side} 주문 확인 안 됨 ({why}). 이번 주에는 다시 내지 않습니다")
+
+    for c in COINS:
+        have = st["coins"][c]["qty"]
+        if have > 0 and (-gap[c] >= small or (target[c] == 0 and have * px[c] >= MIN_KRW)):
+            qty = have if target[c] == 0 else min(have, -gap[c] / px[c])
+            send(c, "매도", math.floor(min(qty, up.available_balance(c)) * 1e8) / 1e8)
+    lines += find_orders(s, st, up)
+    if now.date().isoformat() > s.end:
+        return lines + (["실험 기간이 끝나 새로 사지 않습니다"] if max(gap.values()) >= small else [])
+    for c in COINS:
+        if gap[c] >= small:
+            krw = math.floor(min(gap[c], st["cash"], up.available_balance("KRW")) / 1.001)
+            if krw >= MIN_KRW:
+                send(c, "매수", krw)
+                lines += find_orders(s, st, up)
+    return lines
+
+
+def quarterly(s: Settings, st: dict[str, Any], now: datetime) -> list[str]:
+    since = st.get("reviewed", st["since"])
+    if (now - datetime.fromisoformat(since)).days < 90:
+        return []
+    try:
+        got = e1_ai.review(since)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as e:
+        logger.warning("석 달 점검 실패: %s. 다음 주에 다시", type(e).__name__)
+        return []
+    if got is None:
+        return []
+    st["reviewed"] = now.isoformat(timespec="seconds")
+    save_state(s, st)
+    total_, new = got
+    return ["📒 석 달 점검\n" + "\n".join(f"{k}: {v}" for k, v in total_.items()) + f"\n{new['summary']}\n교훈:\n" + ("\n".join(f"- {x}" for x in new["lessons"]) or "- 없음")]
+
+
+def key_expiry(up: UpbitPrivate, now: datetime) -> list[str]:
+    left = (datetime.fromisoformat(up.key_expiry()) - now).days
+    return [f"⚠️ 업비트 API 키가 {left}일 뒤 만료됩니다. 새 키로 바꾸지 않으면 적립과 E1이 모두 멈춥니다"] if left <= 21 else []
+
+
+def weekly(s: Settings, st: dict[str, Any], up: UpbitPrivate, now: datetime) -> list[str]:
+    day = now.date().isoformat()
+    if now.weekday() != 0 or now.hour * 60 + now.minute < 570 or st.get("judged") == day or now.isoformat() < st.get("ask_after", "") or not os.getenv("GEMINI_API_KEY"):
+        return []
+    px = {c: price(c) for c in COINS}
+    all_ = total(st, px)
+    weights = {c: round(100 * st["coins"][c]["qty"] * px[c] / all_) if all_ else 0 for c in COINS}
+    data = e1_ai.gather(weights)
+    head = key_expiry(up, now)
+    st["judged"] = day  # 묻기 전에 적는다. 도중에 꺼져도 요금과 주문이 두 번 나가지 않는다
+    save_state(s, st)
+    head += quarterly(s, st, now)
+    out = e1_ai.decide(data)
+    with open(s.path.with_name("e1_ai.jsonl"), "a", encoding="utf-8") as fh:  # 나중에 채점할 기록
+        fh.write(json.dumps({"t": now.isoformat(timespec="seconds"), "live": s.live, "price": px, "data": data, **out}, ensure_ascii=False) + "\n")
+    if not any("btc" in t for t in out["tries"]):  # 모두 막혔다. 주문은 없었으니 두 시간 뒤 다시 묻는다(그날 안에서만)
+        st.update(judged=None, ask_after=(now + timedelta(hours=2)).isoformat())
+        save_state(s, st)
+        return head + [f"🤖 Gemini 답을 받지 못했습니다 ({', '.join(t['model'] + ' ' + t['error'] for t in out['tries'])}). 두 시간 뒤 다시 묻습니다"]
+    d = out["pick"]
+    used = " → ".join(f"{t['model']} {t.get('confidence', t.get('error'))}" for t in out["tries"])
+    if d is None:
+        return head + [f"🤖 이번 주 판단: 유지 (확신이 낮음)\n모델 {used}"]
+    target = {"BTC": d["btc"], "ETH": d["eth"]}
+    cash = 100 - d["btc"] - d["eth"]
+    lines = head + [f"🤖 이번 주 {'판단' if s.live else '제안'}: BTC {d['btc']}% · ETH {d['eth']}% · 현금 {cash}%\n(지금 BTC {weights['BTC']}% · ETH {weights['ETH']}%)\n"
+             f"{d['reason']}\n틀릴 수 있는 까닭: {d['risk']}\n모델 {used}"]
+    return lines + trade(s, st, up, target, px, now) if s.live else lines
 
 
 # --- 급등 알림 ---------------------------------------------------------------
@@ -192,6 +290,7 @@ def tick(s: Settings, st: dict[str, Any], up: UpbitPrivate, now: datetime) -> li
         lines += find_orders(s, st, up)
         if minute % 10 == 0:
             lines += split_deposits(s, st, up)
+        lines += weekly(s, st, up, now)
     return lines + rise_alerts(s, st)
 
 
@@ -227,7 +326,7 @@ def main() -> None:
     notifier = TelegramNotifier(os.getenv("TELEGRAM_BOT_TOKEN", ""), os.getenv("TELEGRAM_CHAT_ID", ""))
     up = UpbitPrivate(os.environ["UPBIT_ACCESS_KEY"], os.environ["UPBIT_SECRET_KEY"])
     st = load_state(s, datetime.now(KST))
-    logger.info("시작: 입금의 %.0f%%, %s까지", s.share * 100, s.end)
+    logger.info("시작: 입금의 %.0f%%, %s까지, %s", s.share * 100, s.end, "실주문" if s.live else "제안만")
     failed = ""
     while True:
         try:

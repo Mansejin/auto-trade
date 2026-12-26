@@ -341,7 +341,7 @@ services:
         max-file: "3"
 
   w8:
-    # E1 pot (bot/e1.py): splits deposits, books manual trades, tells every +5%. Places no orders.
+    # E1 pot (bot/e1.py): weekly Gemini decision. Proposes only, unless E1_LIVE=true and E1_LIVE_CONFIRM are both set.
     image: p3f8c1a2-w1:latest
     container_name: p3f8c1a2-w8
     restart: unless-stopped
@@ -355,6 +355,11 @@ services:
       UPBIT_SECRET_KEY: ${UPBIT_SECRET_KEY:-}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      E1_MODELS: ${E1_MODELS:-}
+      E1_LIVE: ${E1_LIVE:-false}
+      E1_LIVE_CONFIRM: ${E1_LIVE_CONFIRM:-}
+      E1_EDGE_DIR: /edge
       E1_SHARE: ${E1_SHARE:-0.2}
       E1_END: ${E1_END:-2027-12-27}
       DCA_WEEKDAY: ${DCA_WEEKDAY:-6}
@@ -363,6 +368,7 @@ services:
     volumes:
       - ./bot:/app/bot:ro
       - ./data:/app/data
+      - /volume1/docker/s7a3c1d9:/edge:ro
     networks:
       - net
     logging:
